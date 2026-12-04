@@ -12,6 +12,7 @@ Environment=HOME=__HOME__
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=EM_DATA_DIR=__DATA_DIR__
 Environment=EM_TAILSCALE=1
+# Admin-editable settings (tariff, spend target, timezone) live in this file.
 EnvironmentFile=-/etc/default/energy-monitor
 ExecStart=/usr/bin/python3 __APP_DIR__/energy_monitor.py
 Restart=always

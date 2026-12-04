@@ -1,1 +1,3 @@
+# Make Intel RAPL energy counters world-readable so the monitor can sample them
+# as an unprivileged user (they are root-only by default).
 SUBSYSTEM=="powercap", ACTION=="add|change", RUN+="/bin/chmod 0444 /sys%p/energy_uj"
