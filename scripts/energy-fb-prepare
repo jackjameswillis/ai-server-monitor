@@ -1,0 +1,28 @@
+#!/bin/sh
+UNBIND_FBCON=1
+[ -r /etc/default/energy-kiosk ] && . /etc/default/energy-kiosk
+
+blank=/sys/class/graphics/fb0/blank
+unbind="${UNBIND_FBCON:-1}"
+
+for attempt in $(seq 1 40); do
+    [ -e "$blank" ] && break
+    sleep 0.5
+done
+
+if [ "$unbind" = "1" ]; then
+    for bind in /sys/class/vtconsole/vtcon*/bind; do
+        [ -e "$bind" ] || continue
+        dir=$(dirname "$bind")
+        name=$(cat "$dir/name" 2>/dev/null || true)
+        case "$name" in
+            *"frame buffer"*) echo 0 > "$bind" 2>/dev/null || true ;;
+        esac
+    done
+fi
+
+for attempt in 1 2 3; do
+    [ -e "$blank" ] && echo 0 > "$blank" 2>/dev/null || true
+done
+
+exit 0

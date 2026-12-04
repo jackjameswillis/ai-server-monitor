@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Server Energy</title>
+<style>
+  :root {
+    --bg: #0a0e13;
+    --panel: #121922;
+    --panel-2: #17212c;
+    --line: #22303d;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #3fb950;
+    --amber: #d29922;
+    --red: #f85149;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: radial-gradient(1200px 600px at 50% -10%, #16222e 0%, var(--bg) 55%);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 28px 36px 0;
+  }
+  .brand { font-size: 15px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); }
+  .brand b { color: var(--text); letter-spacing: 0.12em; }
+  .stamp { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+    padding: 26px 36px;
+  }
+  .card {
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 26px 26px 22px;
+    display: flex;
+    flex-direction: column;
+    min-height: 250px;
+    position: relative;
+    overflow: hidden;
+  }
+  .card::after {
+    content: "";
+    position: absolute;
+    inset: auto -30% -60% auto;
+    width: 220px;
+    height: 220px;
+    background: radial-gradient(circle, rgba(63,185,80,0.10), transparent 70%);
+    pointer-events: none;
+  }
+  .label { font-size: 13px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+  .sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
+  .value {
+    margin-top: auto;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .kwh { font-size: clamp(34px, 5.2vw, 64px); font-weight: 800; letter-spacing: -0.02em; }
+  .unit { font-size: 16px; color: var(--muted); font-weight: 600; }
+  .cost {
+    margin-top: 12px;
+    font-size: clamp(20px, 2.6vw, 30px);
+    font-weight: 700;
+    color: var(--amber);
+    font-variant-numeric: tabular-nums;
+  }
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    flex-wrap: wrap;
+    padding: 10px 36px 26px;
+    border-top: 1px solid var(--line);
+    margin: 0 36px;
+  }
+  .now { display: flex; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+  .now b { font-size: 34px; font-weight: 800; }
+  .now span { color: var(--muted); font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; }
+  .detail { color: var(--muted); font-size: 13px; display: flex; gap: 16px; flex-wrap: wrap; }
+  .status { display: inline-flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 12px currentColor; }
+  .dot.ok { background: var(--accent); }
+  .dot.warn { background: var(--amber); }
+  .note { color: #5f6b76; font-size: 11px; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; padding: 18px; }
+    header { padding: 20px 18px 0; }
+    footer { margin: 0 18px; padding: 14px 0 20px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>Server</b> Energy</div>
+  <div class="stamp" id="stamp">connecting&hellip;</div>
+</header>
+<main>
+  <section class="card">
+    <div class="label">Day</div>
+    <div class="sub" id="day-sub">since midnight</div>
+    <div class="value"><span class="kwh" id="day-kwh">--</span><span class="unit">kWh</span></div>
+    <div class="cost" id="day-cost">&pound;--</div>
+  </section>
+  <section class="card">
+    <div class="label">Week</div>
+    <div class="sub" id="week-sub">since Monday</div>
+    <div class="value"><span class="kwh" id="week-kwh">--</span><span class="unit">kWh</span></div>
+    <div class="cost" id="week-cost">&pound;--</div>
+  </section>
+  <section class="card">
+    <div class="label">Month</div>
+    <div class="sub" id="month-sub">since the 1st</div>
+    <div class="value"><span class="kwh" id="month-kwh">--</span><span class="unit">kWh</span></div>
+    <div class="cost" id="month-cost">&pound;--</div>
+  </section>
+</main>
+<footer>
+  <div class="now"><span>Now</span><b id="now-w">--</b><span>W</span></div>
+  <div class="detail">
+    <span id="split">CPU -- &middot; GPUs --</span>
+    <span class="status"><i class="dot" id="dot"></i><span id="status-text">waiting</span></span>
+  </div>
+  <div class="note" id="note">software estimate: CPU package + GPU board power</div>
+</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const pence = (v) => new Intl.NumberFormat("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v);
+const kwh = (v) => {
+  if (v === null || v === undefined) return "--";
+  if (v >= 100) return v.toFixed(0);
+  if (v >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+};
+const time = (iso) => {
+  const d = new Date(iso);
+  return d.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+function setStatus(mode, text) {
+  const dot = $("dot");
+  dot.className = "dot" + (mode ? " " + mode : "");
+  $("status-text").textContent = text;
+}
+async function tick() {
+  try {
+    const res = await fetch("/api/summary", { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const w = data.windows;
+    $("day-kwh").textContent = kwh(w.day.kwh);
+    $("week-kwh").textContent = kwh(w.week.kwh);
+    $("month-kwh").textContent = kwh(w.month.kwh);
+    $("day-cost").textContent = "\u00a3" + pence(w.day.cost_gbp);
+    $("week-cost").textContent = "\u00a3" + pence(w.week.cost_gbp);
+    $("month-cost").textContent = "\u00a3" + pence(w.month.cost_gbp);
+    $("stamp").textContent = time(data.generated_iso);
+    const cur = data.current;
+    $("now-w").textContent = cur.total_w === null ? "--" : Math.round(cur.total_w);
+    const cpu = cur.cpu_w === null ? "--" : Math.round(cur.cpu_w) + " W";
+    const gpu = cur.gpu_w === null ? "--" : Math.round(cur.gpu_w) + " W";
+    $("split").textContent = "CPU " + cpu + " \u00b7 GPUs " + gpu;
+    if (cur.rapl_available && cur.gpu_available) setStatus("ok", "live");
+    else if (cur.gpu_available) setStatus("warn", "GPU only");
+    else setStatus("", "no sensors");
+    $("note").textContent = "tariff " + data.tariff_p_per_kwh.toFixed(2) + "p/kWh \u00b7 software estimate: CPU package + GPU board power";
+  } catch (err) {
+    setStatus("", "offline");
+    $("stamp").textContent = "monitor offline";
+  }
+}
+tick();
+setInterval(tick, 5000);
+</script>
+</body>
+</html>

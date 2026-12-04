@@ -1,0 +1,25 @@
+[Unit]
+Description=Energy usage display on the framebuffer
+After=energy-monitor.service energy-fb-prepare.service
+Wants=energy-monitor.service
+
+[Service]
+Type=simple
+User=__RUN_USER__
+Group=__RUN_USER__
+SupplementaryGroups=video
+WorkingDirectory=__APP_DIR__
+Environment=HOME=__HOME__
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=EM_REFRESH_SECONDS=5
+EnvironmentFile=-/etc/default/energy-monitor
+ExecStart=/usr/bin/python3 __APP_DIR__/kiosk_fb.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Prepare the framebuffer display for the energy kiosk
+After=local-fs.target
+Before=energy-kiosk.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/energy-fb-prepare
+
+[Install]
+WantedBy=multi-user.target

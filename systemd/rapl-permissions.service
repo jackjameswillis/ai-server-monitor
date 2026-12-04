@@ -1,0 +1,12 @@
+[Unit]
+Description=Expose Intel RAPL energy counters as readable
+After=systemd-modules-load.service
+Before=energy-monitor.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for f in /sys/class/powercap/intel-rapl:*/energy_uj; do [ -e "$f" ] && chmod 0444 "$f"; done; true'
+
+[Install]
+WantedBy=multi-user.target

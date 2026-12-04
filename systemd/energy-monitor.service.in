@@ -1,0 +1,25 @@
+[Unit]
+Description=Home server energy monitor
+After=network-online.target rapl-permissions.service
+Wants=network-online.target rapl-permissions.service
+
+[Service]
+Type=simple
+User=__RUN_USER__
+Group=__RUN_USER__
+WorkingDirectory=__APP_DIR__
+Environment=HOME=__HOME__
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=EM_DATA_DIR=__DATA_DIR__
+Environment=EM_TAILSCALE=1
+EnvironmentFile=-/etc/default/energy-monitor
+ExecStart=/usr/bin/python3 __APP_DIR__/energy_monitor.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
