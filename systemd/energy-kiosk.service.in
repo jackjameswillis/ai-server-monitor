@@ -7,6 +7,7 @@ Wants=energy-monitor.service
 Type=simple
 User=__RUN_USER__
 Group=__RUN_USER__
+# Video group membership is needed to write /dev/fb0.
 SupplementaryGroups=video
 WorkingDirectory=__APP_DIR__
 Environment=HOME=__HOME__

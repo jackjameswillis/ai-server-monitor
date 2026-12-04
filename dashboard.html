@@ -167,12 +167,15 @@ function setStatus(mode, text) {
   dot.className = "dot" + (mode ? " " + mode : "");
   $("status-text").textContent = text;
 }
+// Rounded axis step (1/2/2.5/5 x 10^n) so gridline labels stay readable.
 const niceStep = (raw) => {
   if (!(raw > 0)) return 1;
   const mag = Math.pow(10, Math.floor(Math.log10(raw)));
   for (const m of [1, 2, 2.5, 5, 10]) if (mag * m >= raw) return mag * m;
   return mag * 10;
 };
+// Month-spend chart as inline SVG: one bar per day, a cumulative-spend line up to
+// today, and a dotted target line, on one shared axis scaled to max(target, cumulative).
 function renderChart(data) {
   const days = data.month_daily || [];
   const n = Math.max(1, data.days_in_month || days.length);
@@ -188,6 +191,7 @@ function renderChart(data) {
     if (i < today) cum += c;
     cums.push(i < today ? cum : null);
   }
+  // Axis ceiling covers the target and spend-so-far, with 10% headroom.
   const yMax = Math.max(target, cum, peak, 0.01) * 1.1;
   const yOf = (v) => y1 - (v / yMax) * (y1 - y0);
   const slot = (x1 - x0) / n;
@@ -195,12 +199,14 @@ function renderChart(data) {
   const step = niceStep(yMax / 4);
   const dec = step >= 1 ? (step % 1 === 0 ? 0 : 1) : 2;
   let out = "";
+  // Gridlines and pound labels for each axis tick.
   for (let v = 0; v <= yMax + 1e-9; v += step) {
     const y = yOf(v).toFixed(1);
     if (v > 0) out += `<line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="#22303d" stroke-width="1"/>`;
     out += `<text x="${x0 - 8}" y="${y}" dy="0.32em" text-anchor="end" font-size="11" fill="#8b98a5">\u00a3${v.toFixed(dec)}</text>`;
   }
   out += `<line x1="${x0}" y1="${y1}" x2="${x1}" y2="${y1}" stroke="#22303d" stroke-width="1"/>`;
+  // One bar per day (today highlighted), plus day-number axis labels.
   for (let i = 0; i < n; i++) {
     const c = costs[i] || 0;
     const cx = x0 + slot * (i + 0.5);
@@ -214,6 +220,7 @@ function renderChart(data) {
       out += `<text x="${cx.toFixed(1)}" y="${y1 + 20}" text-anchor="middle" font-size="11" fill="#8b98a5">${d}</text>`;
     }
   }
+  // Cumulative spend line, stopping at today, with a dot at the latest value.
   let pts = "";
   for (let i = 0; i < today; i++) {
     const cx = x0 + slot * (i + 0.5);
@@ -224,16 +231,19 @@ function renderChart(data) {
     const cx = x0 + slot * (today - 0.5);
     out += `<circle cx="${cx.toFixed(1)}" cy="${yOf(cums[today - 1]).toFixed(1)}" r="3.5" fill="#d29922"/>`;
   }
+  // Dotted target line with a small label.
   if (target > 0) {
     const ty = yOf(target).toFixed(1);
     out += `<line x1="${x0}" y1="${ty}" x2="${x1}" y2="${ty}" stroke="#8b98a5" stroke-width="1.5" stroke-dasharray="5 5"/>`;
     out += `<text x="${x0 + 6}" y="${(yOf(target) - 6).toFixed(1)}" text-anchor="start" font-size="11" fill="#8b98a5">target \u00a3${target.toFixed(2)}</text>`;
   }
   $("chart").innerHTML = out;
+  // Sub-line under the chart title: month, spent vs target, percentage.
   let sub = (data.month_label || "this month") + ` \u00b7 \u00a3${cum.toFixed(2)} of \u00a3${target.toFixed(2)} target`;
   if (target > 0) sub += ` (${Math.round((cum / target) * 100)}%)`;
   $("chart-sub").textContent = sub;
 }
+// Poll /api/summary and refresh every display element; the chart re-renders each tick.
 async function tick() {
   try {
     const res = await fetch("/api/summary", { cache: "no-store" });

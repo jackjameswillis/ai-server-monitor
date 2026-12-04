@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Home-server energy monitor: samples CPU (Intel RAPL) and GPU (nvidia-smi) energy
+# counters, accumulates them into SQLite time buckets, and serves a JSON summary
+# plus the web dashboard over HTTP.
 import bisect
 import glob
 import json
@@ -19,6 +22,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def local_zone():
+    # Timezone for all day/week/month boundaries: EM_TZ, else /etc/timezone, else UTC.
     name = os.environ.get("EM_TZ")
     if not name:
         try:
@@ -32,6 +36,7 @@ def local_zone():
         return ZoneInfo("UTC")
 
 
+# Configuration, all via environment variables; systemd loads /etc/default/energy-monitor.
 TARIFF_P = float(os.environ.get("EM_TARIFF_P", "0"))
 TARGET_GBP = float(os.environ.get("EM_TARGET_GBP", "8"))
 TZ = local_zone()
@@ -47,6 +52,7 @@ DEFAULT_RAPL_MAX = 262143328850
 
 
 def data_dir():
+    # First writable candidate directory holds the SQLite database.
     configured = os.environ.get("EM_DATA_DIR")
     candidates = [configured] if configured else []
     candidates += [
@@ -68,6 +74,7 @@ def data_dir():
 
 
 class Rapl:
+    # Intel RAPL energy counters: cumulative microjoules per domain, with counter-wrap handling.
     def __init__(self, domains):
         self.domains = domains
         self.zones = []
@@ -77,6 +84,7 @@ class Rapl:
         self._discover()
 
     def _discover(self):
+        # Enumerate intel-rapl:* domains; keep the configured ones with counter path + max range.
         found = {}
         for path in sorted(glob.glob(os.path.join(RAPL_ROOT, "intel-rapl:*"))):
             try:
@@ -96,6 +104,7 @@ class Rapl:
         self._check()
 
     def _check(self):
+        # Re-check counter readability; udev permission rules may be applied after boot.
         now = time.monotonic()
         self.last_check = now
         self.available = bool(self.zones) and all(os.access(path, os.R_OK) for _, path, _ in self.zones)
@@ -105,6 +114,7 @@ class Rapl:
         self._discover()
 
     def read_uj(self):
+        # Read each domain's cumulative energy counter; None when sensors are unavailable.
         if not self.available:
             self._check()
             if not self.available:
@@ -122,6 +132,7 @@ class Rapl:
 
 
 def tailscale_ip():
+    # Best-effort tailnet IPv4 address, used as an extra bind address for the dashboard.
     try:
         result = subprocess.run(
             ["ip", "-4", "-o", "addr", "show", "dev", "tailscale0"],
@@ -143,6 +154,7 @@ def tailscale_ip():
 
 
 def gpu_power_watts():
+    # Per-GPU power draw in watts from nvidia-smi; returns (values, error_string).
     try:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits"],
@@ -162,6 +174,7 @@ def gpu_power_watts():
 
 
 def start_of_day(moment):
+    # Local-time boundaries for the day / week (Monday) / month summary windows.
     return moment.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -177,12 +190,15 @@ def start_of_month(moment):
 
 class Monitor:
     def __init__(self):
+        # Open the SQLite database (WAL mode), create the schema, record install time,
+        # and initialise the sensor readers and live snapshot.
         self.dir = data_dir()
         self.db_path = os.path.join(self.dir, "energy.db")
         self.lock = threading.Lock()
         self.db = sqlite3.connect(self.db_path, timeout=15, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
+        # One row per FLUSH_SECONDS bucket: energy totals plus peak wattage.
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS minutes ("
             "ts INTEGER PRIMARY KEY, samples INTEGER NOT NULL DEFAULT 0, "
@@ -227,6 +243,7 @@ class Monitor:
         }
 
     def _record(self, now_wall, cpu_wh, gpu_wh, total_w):
+        # Add a sample to the current time bucket; flush the previous bucket when the window rolls over.
         bucket_ts = int(now_wall // FLUSH_SECONDS) * int(FLUSH_SECONDS)
         with self.lock:
             if self.cur is None:
@@ -247,6 +264,7 @@ class Monitor:
                 self.cur["max_w"] = max(self.cur["max_w"], total_w)
 
     def _write_bucket_locked(self, bucket):
+        # Upsert a bucket; re-inserting the same ts accumulates onto the stored totals.
         self.db.execute(
             "INSERT INTO minutes(ts, samples, cpu_wh, gpu_wh, total_wh, max_w) "
             "VALUES(?,?,?,?,?,?) "
@@ -260,6 +278,8 @@ class Monitor:
         self.db.commit()
 
     def sample_once(self, now_mono=None, now_wall=None):
+        # One sampling pass: energy deltas since the previous read, stored in buckets,
+        # with a fresh "live" snapshot for the dashboard footer.
         now_mono = time.monotonic() if now_mono is None else now_mono
         now_wall = time.time() if now_wall is None else now_wall
         dt = None if self._dt_prev is None else now_mono - self._dt_prev
@@ -282,10 +302,12 @@ class Monitor:
                     old, _ = self.rapl_prev.get(name, (value, max_range))
                     delta = value - old
                     if delta < 0:
+                        # Counter wrapped: assume it rolled over by its full range.
                         delta += max_range
                     cpu_delta_uj += delta
                 self.rapl_prev = readings
                 if dt is not None:
+                    # Microjoules to watts (rate) and watt-hours (energy since the last sample).
                     cpu_w = (cpu_delta_uj / 1_000_000.0) / dt
                     cpu_wh = (cpu_delta_uj / 1_000_000.0) / 3600.0
                 else:
@@ -302,6 +324,7 @@ class Monitor:
             errors.append(gpu_error)
         gpu_w = sum(gpus) if gpus else None
         if gpus and self.gpu_prev is not None and dt is not None:
+            # nvidia-smi reports instantaneous watts; integrate with a trapezoid between samples.
             gpu_wh = ((self.gpu_prev + gpu_w) / 2.0) * dt / 3600.0
         else:
             gpu_wh = 0.0
@@ -330,6 +353,7 @@ class Monitor:
         return self.live
 
     def totals_since(self, start_epoch):
+        # Stored buckets plus the in-progress bucket, summed from start_epoch (watt-hours).
         with self.lock:
             row = self.db.execute(
                 "SELECT COALESCE(SUM(cpu_wh),0), COALESCE(SUM(gpu_wh),0), COALESCE(SUM(total_wh),0) "
@@ -344,6 +368,8 @@ class Monitor:
         return cpu_wh, gpu_wh, total_wh
 
     def month_daily(self, now_local):
+        # Per-day kWh and cost for the current month, backing the spend chart.
+        # Rows are binned by local day-boundary epochs (bisect), so DST transitions stay correct.
         start = start_of_month(now_local)
         start_epoch = int(start.timestamp())
         bounds = []
@@ -373,6 +399,7 @@ class Monitor:
         ]
 
     def _window(self, start_local, now_local):
+        # Aggregate a time window into the kWh / cost / average-watt payload used by the UI.
         start_epoch = int(start_local.timestamp())
         end_epoch = int(now_local.timestamp())
         cpu_wh, gpu_wh, total_wh = self.totals_since(start_epoch)
@@ -389,6 +416,7 @@ class Monitor:
         }
 
     def summary(self):
+        # Assemble the full JSON payload served at /api/summary.
         now_wall = time.time()
         now_local = datetime.fromtimestamp(now_wall, TZ)
         with self.lock:
@@ -399,6 +427,7 @@ class Monitor:
             oldest = self.db.execute("SELECT MIN(ts) FROM minutes").fetchone()[0]
             current_ts = self.cur["ts"] if self.cur is not None else None
         candidates = [value for value in (self.installed_at, oldest, current_ts) if value is not None]
+        # Lifetime window starts at the earliest known point: install, oldest data, or current bucket.
         lifetime_start = min(candidates)
         windows = {
             "day": self._window(start_of_day(now_local), now_local),
@@ -428,6 +457,7 @@ class Monitor:
         }
 
     def run(self):
+        # Sampling loop. A failing sample is recorded as an error rather than killing the service.
         self._dt_prev = None
         self.sample_once()
         next_at = time.monotonic() + SAMPLE_SECONDS
@@ -447,6 +477,7 @@ class Monitor:
             next_at = max(started + SAMPLE_SECONDS, time.monotonic() + SAMPLE_SECONDS)
 
     def stop(self):
+        # Flush the in-progress bucket so no energy is lost on shutdown.
         self.running = False
         with self.lock:
             if self.cur is not None:
@@ -456,6 +487,7 @@ class Monitor:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Routes: dashboard HTML at /, JSON summary at /api/summary, /healthz for liveness.
     monitor = None
 
     def _send(self, status, body, content_type):
@@ -490,6 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found\n", "text/plain; charset=utf-8")
 
     def log_message(self, fmt, *args):
+        # Silence per-request access logging.
         return
 
 
@@ -499,11 +532,14 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(host, monitor):
+    # One Monitor instance is shared by every bound address via a handler subclass.
     handler = type("BoundHandler", (Handler,), {"monitor": monitor})
     return Server((host, PORT), handler)
 
 
 def main():
+    # Bind the HTTP server on localhost (plus Tailscale/extra hosts when configured),
+    # then run the sampling loop until SIGTERM/SIGINT.
     monitor = Monitor()
     Handler.monitor = monitor
     servers = {}
@@ -538,6 +574,7 @@ def main():
 
     if TAILSCALE:
         def retry_tailscale():
+            # Tailscale may initialise after boot; keep trying to bind its address.
             while monitor.running:
                 ip = tailscale_ip()
                 if ip and ip not in servers:
