@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -32,12 +33,12 @@ TZ = local_zone()
 REFRESH = max(1.0, float(os.environ.get("EM_REFRESH_SECONDS", "5")))
 
 BG = (10, 14, 19)
-PANEL = (22, 32, 43)
 LINE = (36, 50, 63)
 TEXT = (230, 237, 243)
 MUTED = (139, 152, 165)
 FAINT = (95, 107, 118)
 ACCENT = (63, 185, 80)
+BAR = (36, 110, 50)
 AMBER = (210, 153, 34)
 RED = (248, 81, 73)
 
@@ -56,9 +57,6 @@ F_BRAND = font(BOLD, 20)
 F_STAMP = font(REG, 14)
 F_LABEL = font(BOLD, 16)
 F_SUB = font(REG, 12)
-F_UNIT = font(REG, 14)
-F_COST = font(BOLD, 30)
-F_AVG = font(REG, 12)
 F_NOW_LABEL = font(BOLD, 12)
 F_NOW = font(BOLD, 30)
 F_DETAIL = font(REG, 13)
@@ -66,7 +64,6 @@ F_STATUS = font(BOLD, 12)
 F_NOTE = font(REG, 11)
 F_ERROR = font(BOLD, 22)
 F_ERROR_SUB = font(REG, 13)
-VALUE_FONTS = {n: font(BOLD, n) for n in (34, 40, 46, 52, 58)}
 
 
 def fb_geometry(path):
@@ -86,49 +83,82 @@ def fetch_summary(api):
         return json.load(response)
 
 
-def fmt_kwh(value):
-    if value is None:
-        return "--"
-    if value >= 100:
-        return f"{value:.0f}"
-    if value >= 10:
-        return f"{value:.1f}"
-    return f"{value:.2f}"
+def nice_step(raw):
+    if raw <= 0:
+        return 1.0
+    mag = 10.0 ** math.floor(math.log10(raw))
+    for mult in (1, 2, 2.5, 5, 10):
+        if mag * mult >= raw:
+            return mag * mult
+    return mag * 10
 
 
-def fmt_gbp(value):
-    if value is None:
-        return "\u00a3--"
-    return f"\u00a3{value:,.2f}"
+def month_stats(summary):
+    days = summary.get("month_daily") or []
+    today = summary.get("today_day") or len(days)
+    target = summary.get("target_gbp")
+    target = float(target) if isinstance(target, (int, float)) else 0.0
+    cum = sum(float(d.get("cost_gbp") or 0.0) for d in days[:today])
+    return cum, target
 
 
-def value_font(text):
-    count = len(text)
-    if count <= 4:
-        return VALUE_FONTS[58]
-    if count <= 6:
-        return VALUE_FONTS[52]
-    if count <= 8:
-        return VALUE_FONTS[46]
-    if count <= 10:
-        return VALUE_FONTS[40]
-    return VALUE_FONTS[34]
+def draw_month_chart(draw, x0, y0, x1, y1, summary):
+    days = summary.get("month_daily") or []
+    if not days:
+        return
+    n = len(days)
+    today = max(0, min(n, summary.get("today_day") or n))
+    target = summary.get("target_gbp")
+    target = float(target) if isinstance(target, (int, float)) else 0.0
+    costs = [float(d.get("cost_gbp") or 0.0) for d in days]
+    cums = []
+    cum = 0.0
+    for i in range(n):
+        if i < today:
+            cum += costs[i]
+        cums.append(cum if i < today else None)
+    peak = max(costs)
+    y_max = max(target, cum, peak, 0.01) * 1.1
 
+    def y_of(value):
+        return y1 - (value / y_max) * (y1 - y0)
 
-def text_len(draw, text, fnt):
-    box = draw.textbbox((0, 0), text, font=fnt)
-    return box[2] - box[0]
-
-
-def panel(draw, x0, y0, x1, y1, label, sub, value, cost, avg):
-    draw.rounded_rectangle((x0, y0, x1, y1), radius=16, fill=PANEL, outline=LINE, width=1)
-    cx = (x0 + x1) / 2
-    draw.text((cx, y0 + 28), label, font=F_LABEL, fill=ACCENT, anchor="mm")
-    draw.text((cx, y0 + 50), sub, font=F_SUB, fill=MUTED, anchor="mm")
-    draw.text((cx, y0 + 110), value, font=value_font(value), fill=TEXT, anchor="mm")
-    draw.text((cx, y0 + 154), "kWh", font=F_UNIT, fill=MUTED, anchor="mm")
-    draw.text((cx, y0 + 210), cost, font=F_COST, fill=AMBER, anchor="mm")
-    draw.text((cx, y0 + 252), avg, font=F_AVG, fill=FAINT, anchor="mm")
+    slot = (x1 - x0) / n
+    bar_w = max(2.0, slot * 0.62)
+    step = nice_step(y_max / 4)
+    dec = 0 if step >= 1 and step == int(step) else (1 if step >= 0.1 else 2)
+    value = 0.0
+    while value <= y_max + 1e-9:
+        y = y_of(value)
+        if value > 0:
+            draw.line((x0, y, x1, y), fill=LINE, width=1)
+        draw.text((x0 - 8, y), f"\u00a3{value:.{dec}f}", font=F_SUB, fill=MUTED, anchor="rm")
+        value += step
+    draw.line((x0, y1, x1, y1), fill=LINE, width=1)
+    for i, cost in enumerate(costs):
+        cx = x0 + slot * (i + 0.5)
+        if cost > 0:
+            top = y_of(cost)
+            fill = ACCENT if i + 1 == today else BAR
+            draw.rectangle((cx - bar_w / 2, top, cx + bar_w / 2, y1), fill=fill)
+        day = i + 1
+        if day == 1 or day % 5 == 0 or day == n:
+            draw.text((cx, y1 + 12), str(day), font=F_SUB, fill=FAINT, anchor="mm")
+    points = [
+        (x0 + slot * (i + 0.5), y_of(cums[i]))
+        for i in range(today) if cums[i] is not None
+    ]
+    if len(points) >= 2:
+        draw.line(points, fill=AMBER, width=2, joint="curve")
+    if points:
+        lx, ly = points[-1]
+        draw.ellipse((lx - 3, ly - 3, lx + 3, ly + 3), fill=AMBER)
+    if target > 0:
+        ty = y_of(target)
+        x = x0
+        while x < x1:
+            draw.line((x, ty, min(x + 5, x1), ty), fill=MUTED, width=2)
+            x += 9
 
 
 def render(summary, size, error=None, stale=False):
@@ -152,31 +182,11 @@ def render(summary, size, error=None, stale=False):
         draw.text((width / 2, height / 2 + 40), "retrying...", font=F_ERROR_SUB, fill=FAINT, anchor="mm")
         return image
 
-    windows = summary.get("windows", {})
-    top = 66
-    bottom = 352
     margin = 24
-    gap = 16
-    panel_w = (width - 2 * margin - 2 * gap) / 3
-    specs = [
-        ("DAY", "since midnight", "day"),
-        ("WEEK", "since Monday", "week"),
-        ("MONTH", "since the 1st", "month"),
-    ]
-    for index, (label, sub, key) in enumerate(specs):
-        window = windows.get(key, {})
-        x0 = margin + index * (panel_w + gap)
-        x1 = x0 + panel_w
-        avg = window.get("avg_w")
-        avg_text = f"avg {avg:.0f} W" if isinstance(avg, (int, float)) else "avg --"
-        panel(
-            draw,
-            x0, top, x1, bottom,
-            label, sub,
-            fmt_kwh(window.get("kwh")),
-            fmt_gbp(window.get("cost_gbp")),
-            avg_text,
-        )
+    cum, target = month_stats(summary)
+    draw.text((24, 58), "MONTH SPEND", font=F_LABEL, fill=ACCENT, anchor="lm")
+    draw.text((width - 24, 58), f"\u00a3{cum:,.2f} of \u00a3{target:,.2f} target", font=F_DETAIL, fill=AMBER, anchor="rm")
+    draw_month_chart(draw, 64, 80, width - 24, 340, summary)
 
     draw.line((margin, 368, width - margin, 368), fill=LINE, width=1)
 

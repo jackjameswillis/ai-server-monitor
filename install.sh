@@ -59,7 +59,7 @@ if [ ! -e /etc/default/energy-kiosk ]; then
 fi
 if [ ! -e /etc/default/energy-monitor ]; then
     DEFAULT_TZ="${EM_TZ:-$(cat /etc/timezone 2>/dev/null || echo UTC)}"
-    printf 'EM_TARIFF_P=%s\nEM_TZ=%s\n' "${EM_TARIFF_P:-0}" "$DEFAULT_TZ" > /etc/default/energy-monitor
+    printf 'EM_TARIFF_P=%s\nEM_TARGET_GBP=%s\nEM_TZ=%s\n' "${EM_TARIFF_P:-0}" "${EM_TARGET_GBP:-8}" "$DEFAULT_TZ" > /etc/default/energy-monitor
     chmod 0644 /etc/default/energy-monitor
 fi
 

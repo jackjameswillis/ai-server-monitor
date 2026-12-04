@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import bisect
 import glob
 import json
 import os
@@ -32,6 +33,7 @@ def local_zone():
 
 
 TARIFF_P = float(os.environ.get("EM_TARIFF_P", "0"))
+TARGET_GBP = float(os.environ.get("EM_TARGET_GBP", "8"))
 TZ = local_zone()
 SAMPLE_SECONDS = max(0.5, float(os.environ.get("EM_SAMPLE_SECONDS", "2")))
 FLUSH_SECONDS = max(5.0, float(os.environ.get("EM_FLUSH_SECONDS", "60")))
@@ -341,6 +343,35 @@ class Monitor:
                 total_wh += self.cur["total_wh"]
         return cpu_wh, gpu_wh, total_wh
 
+    def month_daily(self, now_local):
+        start = start_of_month(now_local)
+        start_epoch = int(start.timestamp())
+        bounds = []
+        day = start
+        while day.month == start.month:
+            bounds.append(int(day.timestamp()))
+            day = day + timedelta(days=1)
+        bounds.append(int(day.timestamp()))
+        totals = [0.0] * (len(bounds) - 1)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT ts, total_wh FROM minutes WHERE ts >= ?", (start_epoch,)
+            ).fetchall()
+            if self.cur is not None and self.cur["ts"] >= start_epoch:
+                rows.append((self.cur["ts"], self.cur["total_wh"]))
+        for ts, wh in rows:
+            idx = bisect.bisect_right(bounds, ts) - 1
+            if 0 <= idx < len(totals):
+                totals[idx] += float(wh or 0.0)
+        return [
+            {
+                "day": i + 1,
+                "kwh": round(wh / 1000.0, 4),
+                "cost_gbp": round(wh / 1000.0 * TARIFF_P / 100.0, 4),
+            }
+            for i, wh in enumerate(totals)
+        ]
+
     def _window(self, start_local, now_local):
         start_epoch = int(start_local.timestamp())
         end_epoch = int(now_local.timestamp())
@@ -378,12 +409,18 @@ class Monitor:
         age = None
         if live.get("sampled_at"):
             age = round(now_wall - live["sampled_at"], 1)
+        month_daily = self.month_daily(now_local)
         return {
             "generated_at": now_wall,
             "generated_iso": now_local.isoformat(),
             "timezone": str(TZ),
             "currency": "GBP",
             "tariff_p_per_kwh": TARIFF_P,
+            "target_gbp": TARGET_GBP,
+            "month_label": start_of_month(now_local).strftime("%B %Y"),
+            "days_in_month": len(month_daily),
+            "today_day": now_local.day,
+            "month_daily": month_daily,
             "measurement": "intel-rapl-cpu + nvidia-smi-gpu",
             "current": live,
             "sample_age_s": age,
